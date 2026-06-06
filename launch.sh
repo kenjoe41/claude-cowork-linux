@@ -110,9 +110,9 @@ fi
 # This causes the mainWindow/findInPage preloads to crash before exposing `process`
 # via contextBridge, breaking the renderer shell. Drop the isPackaged requirement
 # for file:// origins — the content is inside our asar, so there's no security risk.
-if [ -f "$INDEX_JS" ] && grep -q 'e\.protocol==="file:"&&Ee\.app\.isPackaged===!0' "$INDEX_JS"; then
+if [ -f "$INDEX_JS" ] && grep -qE '[a-zA-Z_$][a-zA-Z0-9_$]*\.protocol==="file:"&&[a-zA-Z_$][a-zA-Z0-9_$]*\.app\.isPackaged===!0' "$INDEX_JS"; then
   echo "Patching origin validation for file:// preloads..."
-  sed -i 's/e\.protocol==="file:"&&Ee\.app\.isPackaged===!0/e.protocol==="file:"/g' "$INDEX_JS"
+  sed -i -E 's/([a-zA-Z_$][a-zA-Z0-9_$]*)\.protocol==="file:"&&[a-zA-Z_$][a-zA-Z0-9_$]*\.app\.isPackaged===!0/\1.protocol==="file:"/g' "$INDEX_JS"
 fi
 
 # Fix resource path lookup for i18n, shim-lib, icon, etc.
@@ -148,19 +148,42 @@ else
 fi
 
 # ============================================================
+# Resolve Linux claude binary and ensure ~/.local/bin/claude exists.
+# frame-fix-wrapper.js intercepts disclaimer→claude calls using a fixed
+# search list; ~/.local/bin/claude is its first candidate. When claude
+# is installed via nvm/asdf/mise the binary lands outside that list,
+# so the interception silently falls through and every cowork session
+# fails with "exists but failed to launch". Resolve via PATH and create
+# the symlink once so the wrapper always finds it.
+# ============================================================
+LINUX_CLAUDE=""
+for _candidate in "$HOME/.local/bin/claude" "$HOME/.npm-global/bin/claude" "/usr/local/bin/claude" "/usr/bin/claude"; do
+  if [[ -x "$_candidate" ]]; then
+    LINUX_CLAUDE="$_candidate"
+    break
+  fi
+done
+if [[ -z "$LINUX_CLAUDE" ]] && command -v claude >/dev/null 2>&1; then
+  LINUX_CLAUDE="$(command -v claude)"
+fi
+if [[ -n "$LINUX_CLAUDE" ]]; then
+  LINUX_CLAUDE_REAL="$(readlink -f "$LINUX_CLAUDE")"
+  if [[ ! -e "$HOME/.local/bin/claude" ]]; then
+    mkdir -p "$HOME/.local/bin"
+    ln -s "$LINUX_CLAUDE_REAL" "$HOME/.local/bin/claude"
+    echo "Created ~/.local/bin/claude -> $LINUX_CLAUDE_REAL"
+  fi
+else
+  echo "WARN: claude binary not found — cowork sessions will fail to launch"
+fi
+
+# ============================================================
 # Fix Code tab binary: the asar downloads a macOS Mach-O binary to
 # claude-code/<version>/claude. Replace with the Linux binary so
 # HostCLIRunner (Code tab) works on Linux.
 # ============================================================
 CLAUDE_CODE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/Claude/claude-code"
 if [[ -d "$CLAUDE_CODE_DIR" ]]; then
-  LINUX_CLAUDE=""
-  for _candidate in "$HOME/.local/bin/claude" "$HOME/.npm-global/bin/claude" "/usr/local/bin/claude" "/usr/bin/claude"; do
-    if [[ -x "$_candidate" ]]; then
-      LINUX_CLAUDE="$_candidate"
-      break
-    fi
-  done
   if [[ -n "$LINUX_CLAUDE" ]]; then
     LINUX_CLAUDE_REAL="$(readlink -f "$LINUX_CLAUDE")"
     for _version_dir in "$CLAUDE_CODE_DIR"/*/; do
